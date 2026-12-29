@@ -6,7 +6,7 @@ import {
   normalizeSocialUrl,
 } from './caption.js';
 import { parseRestaurantLocally } from './fallbackParser.js';
-import { analyzeRestaurantWithOpenRouter } from './openrouter.js';
+import { analyzeRestaurantWithOpenRouter, type ModelAttempt } from './openrouter.js';
 import { searchPlace } from './placeSearch.js';
 import { sanitizeImportAnalysis } from './restaurantSchema.js';
 import type { ImportAnalyzeRequest, ImportAnalyzeResponse } from './types.js';
@@ -88,12 +88,13 @@ app.post('/import/analyze', async (request: Request<object, object, ImportAnalyz
     }
 
     let raw: Record<string, unknown>;
+    const attempts: ModelAttempt[] = [];
     try {
       raw = await analyzeRestaurantWithOpenRouter({
         caption: sourceCaption,
         url: normalizedUrl,
         platform: sourcePlatform,
-      });
+      }, attempts);
     } catch (error) {
       console.error('OpenRouter analysis failed; using local fallback', error instanceof Error ? error.message : error);
       warnings.push('AI 模型暫時無法完成解析，已使用後端備援規則。');
@@ -103,13 +104,14 @@ app.post('/import/analyze', async (request: Request<object, object, ImportAnalyz
     const context = { normalizedUrl, sourcePlatform, sourceCaption };
     const parsed = sanitizeImportAnalysis({ raw, ...context, warnings });
     const { warnings: placeWarnings, ...placeFields } = await completeWithPlaceSearch(parsed);
-    response.json(
-      sanitizeImportAnalysis({
+    response.json({
+      ...sanitizeImportAnalysis({
         raw: { ...raw, ...placeFields },
         ...context,
         warnings: [...(parsed.warnings ?? []), ...((placeWarnings as string[] | undefined) ?? [])],
       }),
-    );
+      aiAttempts: attempts,
+    });
   } catch (error) {
     next(error);
   }
