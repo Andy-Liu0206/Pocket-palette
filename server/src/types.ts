@@ -1,5 +1,8 @@
 export type SourcePlatform = 'Instagram' | 'Threads' | 'Reels' | 'Google Maps' | 'Website' | 'Other';
 
+/** verified：地圖上查到同名店家且地址一致；unverified：需要使用者自行確認。 */
+export type AddressStatus = 'verified' | 'unverified';
+
 export type ImportAnalyzeRequest = {
   url?: string;
   platform?: SourcePlatform;

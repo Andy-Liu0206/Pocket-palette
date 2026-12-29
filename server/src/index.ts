@@ -1,4 +1,5 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { checkAddress } from './addressCheck.js';
 import {
   detectSourcePlatform,
   extractCaptionFromSharedText,
@@ -6,10 +7,10 @@ import {
   normalizeSocialUrl,
 } from './caption.js';
 import { parseRestaurantLocally } from './fallbackParser.js';
+import { groundInCaption } from './grounding.js';
 import { analyzeRestaurantWithOpenRouter, type ModelAttempt } from './openrouter.js';
-import { searchPlace } from './placeSearch.js';
 import { sanitizeImportAnalysis } from './restaurantSchema.js';
-import type { ImportAnalyzeRequest, ImportAnalyzeResponse } from './types.js';
+import type { ImportAnalyzeRequest } from './types.js';
 
 const app = express();
 const port = Number(process.env.PORT ?? 3000);
@@ -29,27 +30,6 @@ app.use((request, response, next) => {
 app.get('/health', (_request, response) => {
   response.json({ ok: true, service: 'pocket-palette-ai' });
 });
-
-// 有店名但缺地址或地區時，搜尋實際店家來補齊；不覆蓋文案裡已有的資料。
-async function completeWithPlaceSearch(result: ImportAnalyzeResponse): Promise<Record<string, unknown>> {
-  const { name = '', city = '', district = '', address = '' } = result;
-  if (!name || (city && district && address)) return {};
-
-  try {
-    const search = await searchPlace({ name, city, district });
-    if (search.status === 'ambiguous') return { warnings: [`「${name}」找到多家分店，請確認地址。`] };
-    if (search.status === 'none') return {};
-    return {
-      city: search.place.city,
-      district: search.place.district,
-      address: address || search.place.address,
-      warnings: ['地址或地區由地圖搜尋補上，請確認是否正確。'],
-    };
-  } catch (error) {
-    console.error('Place search failed', error instanceof Error ? error.message : error);
-    return {};
-  }
-}
 
 app.post('/import/analyze', async (request: Request<object, object, ImportAnalyzeRequest>, response, next) => {
   try {
@@ -90,11 +70,12 @@ app.post('/import/analyze', async (request: Request<object, object, ImportAnalyz
     let raw: Record<string, unknown>;
     const attempts: ModelAttempt[] = [];
     try {
-      raw = await analyzeRestaurantWithOpenRouter({
+      const analysis = await analyzeRestaurantWithOpenRouter({
         caption: sourceCaption,
         url: normalizedUrl,
         platform: sourcePlatform,
       }, attempts);
+      raw = groundInCaption(analysis, sourceCaption);
     } catch (error) {
       console.error('OpenRouter analysis failed; using local fallback', error instanceof Error ? error.message : error);
       warnings.push('AI 模型暫時無法完成解析，已使用後端備援規則。');
@@ -103,13 +84,14 @@ app.post('/import/analyze', async (request: Request<object, object, ImportAnalyz
 
     const context = { normalizedUrl, sourcePlatform, sourceCaption };
     const parsed = sanitizeImportAnalysis({ raw, ...context, warnings });
-    const { warnings: placeWarnings, ...placeFields } = await completeWithPlaceSearch(parsed);
+    const check = await checkAddress(parsed);
     response.json({
       ...sanitizeImportAnalysis({
-        raw: { ...raw, ...placeFields },
+        raw: { ...raw, ...check.fields },
         ...context,
-        warnings: [...(parsed.warnings ?? []), ...((placeWarnings as string[] | undefined) ?? [])],
+        warnings: [...(parsed.warnings ?? []), ...check.warnings],
       }),
+      addressStatus: check.addressStatus,
       aiAttempts: attempts,
     });
   } catch (error) {

@@ -2,14 +2,9 @@ import { taiwanAreas } from './restaurantSchema.js';
 
 const SEARCH_TIMEOUT_MS = 6000;
 
-type PlaceCandidate = { name: string; address: string; city: string; district: string };
+export type PlaceCandidate = { name: string; address: string; city: string; district: string };
 
 export type PlaceQuery = { name: string; city: string; district: string };
-
-export type PlaceSearchResult =
-  | { status: 'found'; place: PlaceCandidate }
-  | { status: 'ambiguous' }
-  | { status: 'none' };
 
 type GooglePlacesResponse = {
   places?: { displayName?: { text?: string }; formattedAddress?: string }[];
@@ -91,23 +86,31 @@ async function searchOpenStreetMap(query: string): Promise<PlaceCandidate[]> {
     });
 }
 
-/** 用店名搜尋實際店家。地區對不上或有多家分店時不猜，交給使用者確認。 */
-export async function searchPlace({ name, city, district }: PlaceQuery): Promise<PlaceSearchResult> {
+/** 用店名搜尋實際店家，只回傳店名相同且地區不衝突的結果。 */
+export async function searchPlaces({ name, city, district }: PlaceQuery): Promise<PlaceCandidate[]> {
   const apiKey = process.env.GOOGLE_PLACES_API_KEY?.trim() ?? '';
-  const query = [name, city, district].filter(Boolean).join(' ');
-  const candidates = apiKey ? await searchGoogle(query, apiKey) : await searchOpenStreetMap(query);
+  const search = (query: string) => (apiKey ? searchGoogle(query, apiKey) : searchOpenStreetMap(query));
+  const findMatches = async (query: string) =>
+    (await search(query)).filter(
+      (place) =>
+        place.city &&
+        place.district &&
+        isSameName(place.name, name) &&
+        (!city || place.city === city) &&
+        (!district || place.district === district),
+    );
 
-  const matches = candidates.filter(
-    (place) =>
-      place.city &&
-      place.district &&
-      isSameName(place.name, name) &&
-      (!city || place.city === city) &&
-      (!district || place.district === district),
-  );
-  const [first] = matches;
-  if (!first) return { status: 'none' };
+  const fullQuery = [name, city, district].filter(Boolean).join(' ');
+  let matches = await findMatches(fullQuery);
+  if (!matches.length && fullQuery !== name) {
+    // OpenStreetMap 限制每秒一次請求。
+    if (!apiKey) await new Promise((resolve) => setTimeout(resolve, 1100));
+    matches = await findMatches(name);
+  }
 
-  const distinct = new Set(matches.map((place) => place.address || `${place.city}${place.district}`));
-  return distinct.size === 1 ? { status: 'found', place: first } : { status: 'ambiguous' };
+  const seen = new Set<string>();
+  return matches.filter((place) => {
+    const key = place.address || `${place.city}${place.district}`;
+    return seen.has(key) ? false : Boolean(seen.add(key));
+  });
 }
