@@ -31,3 +31,7 @@ yarn-error.log*
 .env.*.local
 server/dist/
 server/.server-smoke.*.log
+
+# 打包輸出，內含 API 金鑰
+.tooling/expo-export-test/
+/android/
