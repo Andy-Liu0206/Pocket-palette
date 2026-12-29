@@ -61,10 +61,13 @@ function extractName(caption: string) {
     /[｜|]\s*([^\n｜|#@]{2,24})\s*[｜|]/,
     /✧\s*([^✧\n@]{2,24})\s*✧/,
     /(?:^|\n)\s*📌\s*([^\n#@]+)/,
+    /(?:^|\n)\s*📍\s*([^\n#@]+)/,
+    /【\s*([^】\n]{2,24})\s*】/,
   ];
   for (const pattern of patterns) {
-    const match = caption.match(pattern);
-    if (match?.[1]) return clean(match[1]).slice(0, 32);
+    const name = clean(caption.match(pattern)?.[1] ?? '').slice(0, 32);
+    // 📍 後面常常是地址而不是店名。
+    if (name.length >= 2 && !/^(?:地址|位置|地點)|(?:市|縣).{1,4}(?:區|鎮|鄉|市)|(?:路|街|巷).*\d/.test(name)) return name;
   }
   return '';
 }
@@ -75,7 +78,7 @@ function extractAddress(caption: string) {
   return (
     caption
       .split('\n')
-      .map((line) => line.trim())
+      .map((line) => line.replace(/^\s*[📍📌]\s*/u, '').trim())
       .find((line) => /(?:市|縣).{0,8}(?:區|鎮|鄉|市).{1,30}(?:路|街|巷|弄|號)/.test(line)) ?? ''
   );
 }
@@ -90,11 +93,16 @@ function inferArea(caption: string, address: string) {
 function extractFoods(caption: string) {
   const lineFoods = caption
     .split('\n')
-    .map((line) => clean(line.replace(/\$\s*\d+.*/, '')))
+    // 📍、📌、【】開頭的是店名或地址，不是餐點。
+    .filter((line) => !/^\s*[📍📌【]/u.test(line))
+    .map((line) => clean(line.replace(/\$\s*\d+.*/, '').replace(/^\s*(?:招牌|必點|必吃)\s*[:：｜|]?\s*/, '').split(/[，,。！!]/)[0] ?? ''))
     .filter((line) => !/(?:店名|地址|電話|營業|附近|這家|必收|真的|追蹤|一定|試試|推薦)/.test(line))
     .filter((line) => /(?:義大利麵|蛋糕|派|冰淇淋|咖啡|甜點|燉飯|拉麵|火鍋|牛排|披薩)/.test(line))
     .filter((line) => line.length >= 3 && line.length <= 30);
-  return unique([...lineFoods, ...foodSignals.filter((item) => caption.includes(item)).sort((a, b) => b.length - a.length)]).slice(0, 4);
+  const signalFoods = foodSignals
+    .filter((item) => caption.includes(item) && !lineFoods.some((food) => food.includes(item)))
+    .sort((a, b) => b.length - a.length);
+  return unique([...lineFoods, ...signalFoods]).slice(0, 4);
 }
 
 function inferDaily(caption: string) {

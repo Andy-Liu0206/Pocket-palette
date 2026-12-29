@@ -7,8 +7,9 @@ import {
 } from './caption.js';
 import { parseRestaurantLocally } from './fallbackParser.js';
 import { analyzeRestaurantWithOpenRouter } from './openrouter.js';
+import { searchPlace } from './placeSearch.js';
 import { sanitizeImportAnalysis } from './restaurantSchema.js';
-import type { ImportAnalyzeRequest } from './types.js';
+import type { ImportAnalyzeRequest, ImportAnalyzeResponse } from './types.js';
 
 const app = express();
 const port = Number(process.env.PORT ?? 3000);
@@ -28,6 +29,27 @@ app.use((request, response, next) => {
 app.get('/health', (_request, response) => {
   response.json({ ok: true, service: 'pocket-palette-ai' });
 });
+
+// 有店名但缺地址或地區時，搜尋實際店家來補齊；不覆蓋文案裡已有的資料。
+async function completeWithPlaceSearch(result: ImportAnalyzeResponse): Promise<Record<string, unknown>> {
+  const { name = '', city = '', district = '', address = '' } = result;
+  if (!name || (city && district && address)) return {};
+
+  try {
+    const search = await searchPlace({ name, city, district });
+    if (search.status === 'ambiguous') return { warnings: [`「${name}」找到多家分店，請確認地址。`] };
+    if (search.status === 'none') return {};
+    return {
+      city: search.place.city,
+      district: search.place.district,
+      address: address || search.place.address,
+      warnings: ['地址或地區由地圖搜尋補上，請確認是否正確。'],
+    };
+  } catch (error) {
+    console.error('Place search failed', error instanceof Error ? error.message : error);
+    return {};
+  }
+}
 
 app.post('/import/analyze', async (request: Request<object, object, ImportAnalyzeRequest>, response, next) => {
   try {
@@ -78,13 +100,14 @@ app.post('/import/analyze', async (request: Request<object, object, ImportAnalyz
       raw = parseRestaurantLocally(sourceCaption);
     }
 
+    const context = { normalizedUrl, sourcePlatform, sourceCaption };
+    const parsed = sanitizeImportAnalysis({ raw, ...context, warnings });
+    const { warnings: placeWarnings, ...placeFields } = await completeWithPlaceSearch(parsed);
     response.json(
       sanitizeImportAnalysis({
-        raw,
-        normalizedUrl,
-        sourcePlatform,
-        sourceCaption,
-        warnings,
+        raw: { ...raw, ...placeFields },
+        ...context,
+        warnings: [...(parsed.warnings ?? []), ...((placeWarnings as string[] | undefined) ?? [])],
       }),
     );
   } catch (error) {
